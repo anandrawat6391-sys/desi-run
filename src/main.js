@@ -1,45 +1,63 @@
 import './style.css';
 import * as THREE from 'three';
-import {
-  DRIVER_NAME,
-  FINISH_X,
-  MILESTONES,
-  REAL_KM_TOTAL,
-  getRoadHeight,
-  worldToKm,
-} from './route.js';
-import { CARGO_DEFS, DT, createPhysics } from './physics.js';
+import { DRIVER_NAME, ROUTES, buildRouteData } from './route.js';
+import { DT, FARE_PER_PASSENGER, MAX_PASSENGERS, createBusPhysics } from './physics.js';
 import { buildWorld } from './world.js';
-import { buildTruck } from './truck.js';
+import { buildBus } from './bus.js';
+import { buildCharacter } from './character.js';
 import { buildParticles } from './particles.js';
 import { createAudio } from './audio.js';
 
 // --- DOM refs ---
 const canvas = document.querySelector('#game-canvas');
 const locLabel = document.querySelector('#location-label');
-const nextCanEl = document.querySelector('#next-can');
+const passChip = document.querySelector('#pass-chip');
+const fareChip = document.querySelector('#fare-chip');
+const nextStopChip = document.querySelector('#next-stop-chip');
+const routeTrack = document.querySelector('#route-track');
 const routeFill = document.querySelector('#route-fill');
 const truckMarker = document.querySelector('#truck-marker');
 const toastEl = document.querySelector('#town-toast');
 const toastHi = document.querySelector('#toast-hi');
 const toastEn = document.querySelector('#toast-en');
-const btnView = document.querySelector('#btn-view');
-const btnMute = document.querySelector('#btn-mute');
+const btnRoutes = document.querySelector('#btn-routes');
 const btnHorn = document.querySelector('#btn-horn');
-const touchGas = document.querySelector('#touch-gas');
+const btnMute = document.querySelector('#btn-mute');
+const btnView = document.querySelector('#btn-view');
+const hintText = document.querySelector('#hint-text');
+const actionBtn = document.querySelector('#action-btn');
+const actionLabel = document.querySelector('#action-label');
+const worldLabels = document.querySelector('#world-labels');
+
+const recCard = document.querySelector('#receiver-card');
+const recName = document.querySelector('#rec-name');
+const recRole = document.querySelector('#rec-role');
+const recGreeting = document.querySelector('#rec-greeting');
+const recStats = document.querySelector('#rec-stats');
+const recClose = document.querySelector('#rec-close');
+
+const routeDialog = document.querySelector('#route-dialog');
+const routeGrid = document.querySelector('#route-grid');
+const btnStart = document.querySelector('#btn-start');
+
 const endDialog = document.querySelector('#end-dialog');
+const endRouteTag = document.querySelector('#end-route-tag');
 const endTitle = document.querySelector('#end-title');
 const endScore = document.querySelector('#end-score');
 const endSummary = document.querySelector('#end-summary');
 const endBest = document.querySelector('#end-best');
 const btnAgain = document.querySelector('#btn-again');
+const btnChooseEnd = document.querySelector('#btn-choose-end');
 
-// SVG gauge handles
+const touchGas = document.querySelector('#touch-gas');
+const touchBrake = document.querySelector('#touch-brake');
+
+// Gauges
 const needleFuel = document.querySelector('#needle-fuel');
 const needleSpeed = document.querySelector('#needle-speed');
 const needleRpm = document.querySelector('#needle-rpm');
 const odoText = document.querySelector('#odo-text');
-const cargoText = document.querySelector('#cargo-text');
+const stopsText = document.querySelector('#stops-text');
 const lowLamp = document.querySelector('#low-lamp');
 
 // --- Renderer & Scene ---
@@ -52,116 +70,234 @@ renderer.toneMappingExposure = 1.12;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 
 const scene = new THREE.Scene();
-scene.fog = new THREE.FogExp2(0xe8d7b8, 0.0068);
+scene.fog = new THREE.FogExp2(0xe8d7b8, 0.0056);
 
-const camera = new THREE.PerspectiveCamera(48, window.innerWidth / window.innerHeight, 0.15, 360);
-
-// Warm winter-morning Purvanchal sunlight + sky/ground fill
-const hemi = new THREE.HemisphereLight(0xd2ecff, 0x9b8c58, 1.18);
+const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.15, 360);
+const hemi = new THREE.HemisphereLight(0xd4eeff, 0x9b8c58, 1.2);
 scene.add(hemi);
 
 const sun = new THREE.DirectionalLight(0xffe0ad, 2.35);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
-Object.assign(sun.shadow.camera, {
-  left: -24,
-  right: 24,
-  top: 16,
-  bottom: -16,
-  near: 1,
-  far: 110,
-});
+Object.assign(sun.shadow.camera, { left: -26, right: 26, top: 18, bottom: -18, near: 1, far: 120 });
 sun.shadow.bias = -0.0005;
 sun.shadow.normalBias = 0.03;
 scene.add(sun, sun.target);
 
-// --- Build modules ---
-const world = buildWorld(scene);
-const truckVis = buildTruck(scene);
-const particles = buildParticles(scene, world.chimneyTops);
-const phys = createPhysics();
+// --- Core entities ---
+let selectedRouteId = ROUTES[0].id;
+let routeData = buildRouteData(selectedRouteId);
+let world = buildWorld(scene, routeData);
+const busVis = buildBus(scene);
+const anand = buildCharacter(scene);
+const particles = buildParticles(scene);
+const phys = createBusPhysics(routeData);
 const audio = createAudio();
 
-// --- Camera modes: 0 = 3D Road (shows center line, grass & fields!), 1 = Driver Cab, 2 = Side Hill ---
+// Camera modes while driving: 0 = 3D Road, 1 = Driver Cab, 2 = Side Hill
 const VIEW_NAMES = ['3D Road', 'Driver Cab', 'Side Hill'];
 let camMode = 0;
 const camTargetPos = new THREE.Vector3();
 const camLookAt = new THREE.Vector3();
-const camSmoothPos = new THREE.Vector3(-8, 4.5, 6.2);
-const camSmoothLook = new THREE.Vector3(6, 1.4, -0.5);
+const camSmoothPos = new THREE.Vector3(-12, 4.5, 6.2);
+const camSmoothLook = new THREE.Vector3(6, 1.8, -0.5);
 
 function resize() {
-  const w = window.innerWidth;
-  const h = window.innerHeight;
-  renderer.setSize(w, h, false);
-  camera.aspect = w / h;
+  renderer.setSize(window.innerWidth, window.innerHeight, false);
+  camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
 }
 window.addEventListener('resize', resize);
 resize();
 
-// --- State ---
-let holding = false;
+// --- Input state ---
+const keys = new Set();
+let touchGasOn = false;
+let touchBrakeOn = false;
+const touchWalkDir = { up: false, down: false, left: false, right: false };
+
+let currentAction = null; // { kind: 'exit'|'board'|'receiver'|'fuel'|'chai', stopEntity?, label }
+let toastTimer = 0;
 let simAcc = 0;
 let elapsed = 0;
 let lastFrame = performance.now();
-let lastMilestoneIdx = -1;
-let toastTimer = 0;
 let sputtered = false;
 let endShown = false;
 let endDelay = 0;
-let shake = 0;
-
-// Needle springs
-let nFuel = 0.56;
+let nFuel = 0.78;
 let nSpeed = 0;
 let nRpm = 0;
+let pinEls = [];
 
 function showToast(hi, en) {
   toastHi.textContent = hi;
   toastEn.textContent = en;
   toastEl.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2600);
+  toastTimer = setTimeout(() => toastEl.classList.remove('show'), 3200);
 }
 
 function updateMuteUi() {
   btnMute.classList.toggle('muted', audio.muted);
   btnMute.setAttribute('aria-pressed', String(audio.muted));
-  btnMute.setAttribute('aria-label', audio.muted ? 'Turn sound on (M)' : 'Turn sound off (M)');
 }
 updateMuteUi();
+
+// --- Build dynamic route chooser cards ---
+function renderRouteGrid() {
+  routeGrid.innerHTML = '';
+  for (const r of ROUTES) {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'route-card' + (r.id === selectedRouteId ? ' selected' : '');
+    card.innerHTML = `
+      <div class="rc-top">
+        <strong>${r.name}</strong>
+        <span class="rc-km">${r.realKm} km</span>
+      </div>
+      <span class="rc-hi">${r.hindi}</span>
+      <span class="rc-meta">${r.stops.length} stops · ${r.tag} · ${r.cropsDesc}</span>
+    `;
+    card.addEventListener('click', () => {
+      selectedRouteId = r.id;
+      loadRoute(r.id, false);
+      renderRouteGrid();
+    });
+    routeGrid.appendChild(card);
+  }
+}
+
+function rebuildRouteStrip() {
+  routeTrack.querySelectorAll('.route-pin').forEach((el) => el.remove());
+  pinEls = routeData.stops.map((s) => {
+    const pct = (s.km / routeData.realKmTotal) * 100;
+    const span = document.createElement('span');
+    span.className = 'route-pin' + (s.isGoal ? ' goal' : '');
+    span.style.left = `${pct.toFixed(1)}%`;
+    span.innerHTML = `<i></i><small>${s.name.split(' ')[0]}</small>`;
+    routeTrack.appendChild(span);
+    return { el: span, stop: s };
+  });
+}
+
+function loadRoute(routeId, closeModal = false) {
+  selectedRouteId = routeId;
+  world.dispose();
+  routeData = buildRouteData(routeId);
+  world = buildWorld(scene, routeData);
+  scene.fog.color.setHex(routeData.meta.fogColor);
+  scene.fog.density = routeData.meta.fogDensity;
+
+  phys.reset(routeData);
+  anand.hide();
+  particles.clear();
+  recCard.hidden = true;
+  endShown = false;
+  endDelay = 0;
+  sputtered = false;
+  rebuildRouteStrip();
+
+  if (closeModal) {
+    if (routeDialog.open) routeDialog.close();
+    if (endDialog.open) endDialog.close();
+    phys.state.mode = 'drive';
+    document.body.dataset.state = 'drive';
+    audio.wake();
+    audio.horn();
+    showToast(routeData.meta.hindi, `BASTI → LUCKNOW (${routeData.realKmTotal} KM · ${routeData.stops.length} STOPS)`);
+  } else {
+    phys.state.mode = 'select';
+    document.body.dataset.state = 'select';
+  }
+  updateCamera(0.016, true);
+  updateHud(true);
+}
+
+// --- Walk / Bus interaction transitions ---
+function stepDownFromBus() {
+  if (phys.state.mode !== 'drive') return;
+  if (Math.abs(phys.bus.vx) > 2.2) {
+    showToast('पहले बस रोकें!', 'SLOW DOWN / HOLD S TO STOP FIRST');
+    return;
+  }
+  phys.bus.vx = 0;
+  phys.bus.doorTarget = 1;
+  phys.state.mode = 'walk';
+  document.body.dataset.state = 'walk';
+  busVis.setCabView(false);
+  audio.door();
+  const door = phys.getDoorWorldPos();
+  anand.spawn(door.x, door.y, door.z - 0.55, Math.PI / 2);
+  showToast('आनंद बस से उतर गए', 'WALK WITH WASD/ARROWS · TALK TO RECEIVER, CHAI & DIESEL');
+}
+
+function boardBus() {
+  if (phys.state.mode !== 'walk') return;
+  recCard.hidden = true;
+  anand.hide();
+  phys.bus.doorTarget = 0;
+  phys.state.mode = 'drive';
+  document.body.dataset.state = 'drive';
+  busVis.setCabView(camMode === 1);
+  audio.door();
+  showToast('सफ़र जारी रखें', 'BOARDED BUS · HOLD W / SPACE TO DRIVE');
+}
+
+function interactWithStopReceiver(se) {
+  const st = se.stop;
+  let msg = '';
+  if (!st.served) {
+    st.served = true;
+    phys.state.stopsServed++;
+    const alighted = st.isGoal ? phys.state.passengers : Math.min(phys.state.passengers, st.alighting);
+    const fare = alighted * FARE_PER_PASSENGER;
+    phys.state.passengers -= alighted;
+    phys.state.totalAlighted += alighted;
+    phys.state.fares += fare;
+
+    const room = MAX_PASSENGERS - phys.state.passengers;
+    const boarded = st.isGoal ? 0 : Math.min(room, st.waiting);
+    phys.state.passengers += boarded;
+    phys.state.totalBoarded += boarded;
+
+    audio.board();
+    msg = `${alighted} उतरे (+₹${fare}) · ${boarded} नई सवारी चढ़ीं! कुल: ${phys.state.passengers}`;
+  } else {
+    msg = 'इस स्टॉप की सभी सवारियाँ हो चुकी हैं। आगे बढ़ो आनंद भाई!';
+  }
+  recName.textContent = st.receiver;
+  recRole.textContent = `${st.role} · ${st.name} (${st.km} km)`;
+  recGreeting.textContent = `“${st.greeting}”`;
+  recStats.textContent = msg;
+  recCard.hidden = false;
+}
+
+function executeAction() {
+  if (!currentAction) return;
+  audio.wake();
+  if (currentAction.kind === 'exit') stepDownFromBus();
+  else if (currentAction.kind === 'board') boardBus();
+  else if (currentAction.kind === 'receiver') interactWithStopReceiver(currentAction.stopEntity);
+  else if (currentAction.kind === 'fuel') {
+    const st = currentAction.stopEntity.stop;
+    st.fuelUsed = true;
+    phys.state.fuel = 1;
+    phys.state.dryTime = 0;
+    audio.canPickup();
+    showToast('डीज़ल टैंक फुल!', 'BUS DIESEL REFILLED 100%');
+  } else if (currentAction.kind === 'chai') {
+    const st = currentAction.stopEntity.stop;
+    st.chaiUsed = true;
+    phys.state.chaiCount++;
+    audio.chai();
+    showToast('गरमा-गरम कटिंग चाय!', '+20 BONUS · ANAND REFRESHED');
+  }
+}
 
 function cycleView() {
   camMode = (camMode + 1) % 3;
   btnView.textContent = VIEW_NAMES[camMode];
-  truckVis.setCabView(camMode === 1);
-  camera.near = camMode === 1 ? 0.08 : 0.2;
-  camera.updateProjectionMatrix();
-}
-
-function beginDriving() {
-  audio.wake();
-  if (phys.state.mode === 'ready') {
-    phys.start();
-    document.body.dataset.state = 'drive';
-    showToast('बस्ती से प्रस्थान', 'BASTI → LUCKNOW · SAFE DRIVE, ' + DRIVER_NAME);
-  }
-}
-
-function restart() {
-  if (endDialog.open) endDialog.close();
-  holding = false;
-  endShown = false;
-  endDelay = 0;
-  sputtered = false;
-  lastMilestoneIdx = 0;
-  shake = 0;
-  phys.reset(0);
-  particles.clear();
-  truckVis.setCabView(camMode === 1);
-  document.body.dataset.state = 'ready';
-  updateHud(true);
+  if (phys.state.mode === 'drive') busVis.setCabView(camMode === 1);
 }
 
 function openEndDialog() {
@@ -169,258 +305,337 @@ function openEndDialog() {
   document.body.dataset.state = 'over';
   const win = phys.state.why === 'finish';
   audio.end(win);
-
   const score = phys.getScore();
-  const prevBest = Number(localStorage.getItem('btl_best') || 0);
+  const prevBest = Number(localStorage.getItem('dr_best') || 0);
   const best = Math.max(prevBest, score);
-  localStorage.setItem('btl_best', String(best));
+  localStorage.setItem('dr_best', String(best));
 
-  const titles = {
-    finish: 'लखनऊ पहुँच गए · You Made It!',
-    dry: 'डीज़ल ख़त्म · Out of Diesel',
-    tip: 'गाड़ी पलट गई · Truck Tipped Over',
-  };
-  endTitle.textContent = titles[phys.state.why] || 'Run Over';
+  endRouteTag.textContent = `${routeData.meta.name.toUpperCase()} · ${routeData.realKmTotal} KM`;
+  endTitle.textContent = win ? 'लखनऊ पहुँच गए · Safar Complete!' : 'डीज़ल ख़त्म · Out of Diesel';
   endScore.textContent = String(score);
-
-  const km = Math.round(worldToKm(phys.state.dist));
-  endSummary.textContent = `${DRIVER_NAME} drove ${km} of ${REAL_KM_TOTAL} km from Basti and delivered ${phys.state.loadCount} of ${CARGO_DEFS.length} cargo items.`;
+  endSummary.textContent = `${DRIVER_NAME} drove ${Math.round(routeData.worldToKm(phys.state.dist))} km, served ${phys.state.stopsServed}/${routeData.stops.length} stops, carried ${phys.state.totalBoarded} passengers, earned ₹${phys.state.fares}, and had ${phys.state.chaiCount} chai stops.`;
   endBest.textContent = score > prevBest ? `New Best Score: ${best}` : `Best Score: ${best}`;
-
   if (!endDialog.open) endDialog.showModal();
 }
 
-// --- Input bindings ---
-const DRIVE_KEYS = new Set(['Space', 'ArrowUp', 'ArrowRight', 'KeyW', 'KeyD']);
-
+// --- Events ---
 window.addEventListener('keydown', (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
-  if (DRIVE_KEYS.has(e.code) && !endDialog.open) e.preventDefault();
+  const code = e.code;
+  if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code) && !routeDialog.open && !endDialog.open) {
+    e.preventDefault();
+  }
+  keys.add(code);
   if (e.repeat) return;
-  if (e.code === 'KeyV') cycleView();
-  else if (e.code === 'KeyM') {
+
+  if (code === 'KeyE') {
+    if (!recCard.hidden) recCard.hidden = true;
+    else if (currentAction) executeAction();
+  } else if (code === 'KeyV') cycleView();
+  else if (code === 'KeyH') audio.horn();
+  else if (code === 'KeyM') {
     audio.setMuted(!audio.muted);
     updateMuteUi();
-  } else if (e.code === 'KeyH') audio.horn();
-  else if (e.code === 'KeyR') restart();
-  else if (DRIVE_KEYS.has(e.code) && phys.state.mode !== 'over') {
-    holding = true;
-    beginDriving();
+  } else if (code === 'KeyR' && !routeDialog.open) {
+    loadRoute(selectedRouteId, true);
+  } else if (code === 'Space' && !recCard.hidden) {
+    recCard.hidden = true;
   }
 });
+window.addEventListener('keyup', (e) => keys.delete(e.code));
+window.addEventListener('blur', () => keys.clear());
 
-window.addEventListener('keyup', (e) => {
-  if (DRIVE_KEYS.has(e.code)) holding = false;
+actionBtn.addEventListener('click', () => {
+  executeAction();
+  actionBtn.blur();
 });
-
-const onPointerDown = (e) => {
-  if (e.target.closest('button, dialog, .hud-controls')) return;
-  if (phys.state.mode === 'over') return;
-  holding = true;
-  beginDriving();
-};
-const onPointerUp = () => {
-  holding = false;
-};
-canvas.addEventListener('pointerdown', onPointerDown);
-window.addEventListener('pointerup', onPointerUp);
-window.addEventListener('pointercancel', onPointerUp);
-window.addEventListener('blur', onPointerUp);
-
-touchGas.addEventListener('pointerdown', (e) => {
-  e.preventDefault();
-  holding = true;
-  beginDriving();
+recClose.addEventListener('click', () => (recCard.hidden = true));
+btnRoutes.addEventListener('click', () => {
+  if (endDialog.open) endDialog.close();
+  renderRouteGrid();
+  if (!routeDialog.open) routeDialog.showModal();
 });
-touchGas.addEventListener('pointerup', () => (holding = false));
-touchGas.addEventListener('pointercancel', () => (holding = false));
-
+btnStart.addEventListener('click', () => loadRoute(selectedRouteId, true));
+btnAgain.addEventListener('click', () => loadRoute(selectedRouteId, true));
+btnChooseEnd.addEventListener('click', () => {
+  endDialog.close();
+  renderRouteGrid();
+  routeDialog.showModal();
+});
 btnView.addEventListener('click', () => {
   cycleView();
   btnView.blur();
+});
+btnHorn.addEventListener('click', () => {
+  audio.horn();
+  btnHorn.blur();
 });
 btnMute.addEventListener('click', () => {
   audio.setMuted(!audio.muted);
   updateMuteUi();
   btnMute.blur();
 });
-btnHorn.addEventListener('click', () => {
-  audio.horn();
-  btnHorn.blur();
-});
-btnAgain.addEventListener('click', restart);
-endDialog.addEventListener('close', () => {
-  endDialog.returnValue = '';
+
+touchGas.addEventListener('pointerdown', (e) => { e.preventDefault(); touchGasOn = true; audio.wake(); });
+touchGas.addEventListener('pointerup', () => (touchGasOn = false));
+touchGas.addEventListener('pointercancel', () => (touchGasOn = false));
+touchBrake.addEventListener('pointerdown', (e) => { e.preventDefault(); touchBrakeOn = true; audio.wake(); });
+touchBrake.addEventListener('pointerup', () => (touchBrakeOn = false));
+touchBrake.addEventListener('pointercancel', () => (touchBrakeOn = false));
+
+document.querySelectorAll('.dpad-btn').forEach((btn) => {
+  const dir = btn.dataset.dir;
+  btn.addEventListener('pointerdown', (e) => { e.preventDefault(); touchWalkDir[dir] = true; audio.wake(); });
+  btn.addEventListener('pointerup', () => (touchWalkDir[dir] = false));
+  btn.addEventListener('pointercancel', () => (touchWalkDir[dir] = false));
 });
 
-// --- Update HUD & analog SVG needles ---
+// --- Compute context action & floating world labels ---
+const tmpProj = new THREE.Vector3();
+function updateInteractions() {
+  currentAction = null;
+  worldLabels.innerHTML = '';
+
+  const addLabel = (worldPos, text, cls = '') => {
+    tmpProj.copy(worldPos);
+    tmpProj.y += 2.1;
+    tmpProj.project(camera);
+    if (tmpProj.z > 1 || tmpProj.z < -1) return;
+    const rawX = (tmpProj.x * 0.5 + 0.5) * window.innerWidth;
+    const rawY = (-tmpProj.y * 0.5 + 0.5) * window.innerHeight;
+    if (rawX < -80 || rawX > window.innerWidth + 80 || rawY < -40 || rawY > window.innerHeight + 40) return;
+    const x = Math.max(76, Math.min(window.innerWidth - 76, rawX));
+    const y = Math.max(90, Math.min(window.innerHeight - 60, rawY));
+    const d = document.createElement('div');
+    d.className = `w-lbl ${cls}`;
+    d.style.left = `${x}px`;
+    d.style.top = `${y}px`;
+    d.textContent = text;
+    worldLabels.appendChild(d);
+  };
+
+  if (phys.state.mode === 'drive') {
+    const nearStop = phys.getNearestStop(15);
+    if (Math.abs(phys.bus.vx) < 2.2) {
+      currentAction = { kind: 'exit', label: nearStop ? `Step Down at ${nearStop.name}` : 'Step Down & Walk' };
+    }
+    hintText.innerHTML = nearStop
+      ? `Stop: <strong>${nearStop.name}</strong> · Hold <kbd>S</kbd> to halt, then press <kbd>E</kbd> to step down!`
+      : `Hold <kbd>W</kbd>/<kbd>Space</kbd> Drive · <kbd>S</kbd> Brake/Reverse · <kbd>H</kbd> Horn · <kbd>V</kbd> Camera`;
+  } else if (phys.state.mode === 'walk') {
+    hintText.innerHTML = `Walking as <strong>ANAND</strong> · <kbd>WASD</kbd>/Arrows Walk · Walk to Receiver / Chai / Diesel or Bus Door (<kbd>E</kbd>)`;
+
+    const door = phys.getDoorWorldPos();
+    const doorVec = new THREE.Vector3(door.x, door.y, door.z);
+    addLabel(doorVec, 'Bus Door (Board)', 'bus');
+
+    let bestDist = 3.2;
+    if (anand.pos.distanceTo(doorVec) < bestDist) {
+      bestDist = anand.pos.distanceTo(doorVec);
+      currentAction = { kind: 'board', label: 'Board Bus (Drive)' };
+    }
+
+    for (const se of world.stopEntities) {
+      if (Math.abs(se.stop.x - anand.pos.x) > 26) continue;
+      addLabel(se.receiverPos, `${se.stop.receiver} (Receiver)`, '');
+      const dRec = anand.pos.distanceTo(se.receiverPos);
+      if (dRec < 3.4 && dRec < bestDist + 0.5) {
+        bestDist = dRec;
+        currentAction = { kind: 'receiver', stopEntity: se, label: `Talk: ${se.stop.receiver}` };
+      }
+
+      if (se.fuelPos && !se.stop.fuelUsed) {
+        addLabel(se.fuelPos, 'Diesel Pump', 'fuel');
+        const df = anand.pos.distanceTo(se.fuelPos);
+        if (df < 3.0) currentAction = { kind: 'fuel', stopEntity: se, label: 'Refuel Diesel (100%)' };
+      }
+      if (se.chaiPos && !se.stop.chaiUsed) {
+        addLabel(se.chaiPos, 'Sharma Chai', 'chai');
+        const dc = anand.pos.distanceTo(se.chaiPos);
+        if (dc < 3.0) currentAction = { kind: 'chai', stopEntity: se, label: 'Drink Cutting Chai' };
+      }
+    }
+  }
+
+  if (currentAction) {
+    actionLabel.textContent = currentAction.label;
+    actionBtn.hidden = false;
+  } else {
+    actionBtn.hidden = true;
+  }
+}
+
+// --- HUD & analog SVG dials ---
 function updateHud(snap = false) {
-  const km = worldToKm(phys.state.dist);
-  const pct = (km / REAL_KM_TOTAL) * 100;
+  const km = routeData.worldToKm(phys.state.dist);
+  const pct = (km / routeData.realKmTotal) * 100;
   routeFill.style.width = `${pct.toFixed(2)}%`;
   truckMarker.style.left = `${pct.toFixed(2)}%`;
 
-  // Find current real district/town milestone
-  let curIdx = 0;
-  for (let i = 0; i < MILESTONES.length; i++) {
-    if (km >= MILESTONES[i].km - 0.5) curIdx = i;
-  }
-  const cur = MILESTONES[curIdx];
-  locLabel.textContent = `${cur.hindi} · ${cur.name} (${Math.round(km)} km)`;
+  pinEls.forEach(({ el, stop }) => {
+    el.classList.toggle('done', stop.served);
+  });
 
-  if (curIdx > lastMilestoneIdx && phys.state.mode === 'drive') {
-    lastMilestoneIdx = curIdx;
-    showToast(`${cur.hindi} · ${cur.name}`, `${cur.sub} (${cur.km} km)`);
-  }
+  const nextStop = routeData.stops.find((s) => s.x > phys.bus.x - 4 && !s.served) || routeData.stops.at(-1);
+  const curStop = phys.getNearestStop(22);
+  locLabel.textContent = curStop
+    ? `${curStop.hindi} · ${curStop.name} (${Math.round(km)} km)`
+    : `${routeData.meta.name} (${Math.round(km)} km)`;
 
-  // Next diesel jerrycan distance in real km
-  const nextCan = phys.state.cans.find((c) => !c.got && c.x > phys.truck.x - 1);
-  if (nextCan) {
-    const gapKm = Math.max(1, Math.round(worldToKm(nextCan.x - phys.truck.x)));
-    nextCanEl.textContent = `Next diesel ${gapKm} km`;
-  } else {
-    const remKm = Math.max(0, Math.round(REAL_KM_TOTAL - km));
-    nextCanEl.textContent = `Lucknow ${remKm} km`;
-  }
+  passChip.textContent = `👥 ${phys.state.passengers}/${MAX_PASSENGERS}`;
+  fareChip.textContent = `₹${phys.state.fares}`;
+  nextStopChip.textContent = nextStop
+    ? `Next: ${nextStop.name.split(' ')[0]} ${Math.max(0, Math.round(routeData.worldToKm(nextStop.x - phys.bus.x)))} km`
+    : 'Lucknow';
 
-  // Analog needle smoothing
-  const speedKmh = Math.max(0, phys.truck.wheels[0].w * 0.39 * 3.6);
-  const rpmNorm = Math.min(1, audio.rpm / 4000);
+  const speedKmh = Math.max(0, Math.abs(phys.bus.vx) * 3.6);
+  const rpmNorm = Math.min(1, audio.rpm / 3800);
   if (snap) {
     nFuel = phys.state.fuel;
     nSpeed = speedKmh / 80;
     nRpm = rpmNorm;
   } else {
     nFuel += (phys.state.fuel - nFuel) * 0.14;
-    nSpeed += (Math.min(1.04, speedKmh / 80) - nSpeed) * 0.16;
+    nSpeed += (Math.min(1.02, speedKmh / 80) - nSpeed) * 0.16;
     nRpm += (rpmNorm - nRpm) * 0.2;
   }
-
-  const fuelDeg = -110 + nFuel * 220;
-  const speedDeg = -125 + nSpeed * 250;
-  const rpmDeg = -125 + nRpm * 250;
-  needleFuel.setAttribute('transform', `rotate(${fuelDeg.toFixed(1)})`);
-  needleSpeed.setAttribute('transform', `rotate(${speedDeg.toFixed(1)})`);
-  needleRpm.setAttribute('transform', `rotate(${rpmDeg.toFixed(1)})`);
-
-  odoText.textContent = String(Math.min(200, Math.round(km))).padStart(3, '0');
-  cargoText.textContent = `${phys.state.loadCount}/${CARGO_DEFS.length}`;
-  lowLamp.classList.toggle('on', phys.state.fuel < 0.25 && phys.state.mode === 'drive');
+  needleFuel.setAttribute('transform', `rotate(${(-110 + nFuel * 220).toFixed(1)})`);
+  needleSpeed.setAttribute('transform', `rotate(${(-125 + nSpeed * 250).toFixed(1)})`);
+  needleRpm.setAttribute('transform', `rotate(${(-125 + nRpm * 250).toFixed(1)})`);
+  odoText.textContent = String(Math.round(km)).padStart(3, '0');
+  stopsText.textContent = `${phys.state.stopsServed}/${routeData.stops.length}`;
+  lowLamp.classList.toggle('on', phys.state.fuel < 0.22 && phys.state.mode === 'drive');
 }
 
-// --- Camera placement ---
+// --- Camera ---
 function updateCamera(dt, instant = false) {
-  const t = phys.truck;
-  const c = Math.cos(t.pitch);
-  const s = Math.sin(t.pitch);
-  const roadY = getRoadHeight(t.x);
+  const b = phys.bus;
+  const roadY = routeData.getRoadHeight(b.x);
 
-  const sx = (Math.random() - 0.5) * shake * 0.28;
-  const sy = (Math.random() - 0.5) * shake * 0.22;
-
-  if (camMode === 0) {
-    // 3D Road Chase — low rear-three-quarter so the center stripe ("beech me lakeer"),
-    // grassy edges ("kinare kinare ghaas"), AND multi-crop fields on BOTH sides shine!
-    camTargetPos.set(t.x - 8.4, Math.max(roadY + 2.85, t.y + 2.2), 4.1);
-    camLookAt.set(t.x + 8.5, roadY + 1.1, -0.35);
+  if (phys.state.mode === 'walk') {
+    // Smooth 3rd-person camera framing Anand & the bus stop diorama!
+    camTargetPos.set(anand.pos.x - 4.8, anand.pos.y + 3.8, anand.pos.z + 7.2);
+    camLookAt.set(anand.pos.x + 1.4, anand.pos.y + 1.15, anand.pos.z - 1.4);
+    camera.fov = 52;
+  } else if (camMode === 0 || phys.state.mode === 'select') {
+    camTargetPos.set(b.x - 10.6, Math.max(roadY + 3.6, b.y + 2.4), 5.8);
+    camLookAt.set(b.x + 7.5, roadY + 1.5, -1.0);
     camera.fov = 54;
   } else if (camMode === 1) {
-    // First-person Driver Cab (Anand's seat looking right down the gaav ka sadak above the wheel!)
-    const lx = 0.52;
-    const ly = 0.94;
-    camTargetPos.set(t.x + lx * c - ly * s, t.y + lx * s + ly * c, 0.34);
-    camLookAt.set(t.x + 12 * c - (-0.42) * s, t.y + 12 * s + (-0.42) * c, 0.04);
+    const c = Math.cos(b.pitch);
+    const s = Math.sin(b.pitch);
+    const lx = 3.2;
+    const ly = 1.28;
+    camTargetPos.set(b.x + lx * c - ly * s, b.y + lx * s + ly * c, 0.5);
+    camLookAt.set(b.x + 15 * c + 0.35 * s, b.y + 15 * s - 0.35 * c, 0.05);
     camera.fov = 64;
   } else {
-    // Classic side-profile hill climber
-    camTargetPos.set(t.x + 3.1, Math.max(roadY + 2.1, t.y + 1.45), 14.5);
-    camLookAt.set(t.x + 2.6, Math.max(roadY + 0.9, t.y + 0.75), 0);
+    camTargetPos.set(b.x + 2.5, Math.max(roadY + 2.6, b.y + 1.8), 16.5);
+    camLookAt.set(b.x + 2.0, roadY + 1.2, -0.5);
     camera.fov = 40;
   }
 
   camera.updateProjectionMatrix();
-
-  if (instant || camMode === 1) {
+  if (instant || (camMode === 1 && phys.state.mode === 'drive')) {
     camSmoothPos.copy(camTargetPos);
     camSmoothLook.copy(camLookAt);
   } else {
-    const k = 1 - Math.exp(-dt * 5.2);
+    const k = 1 - Math.exp(-dt * 5.0);
     camSmoothPos.lerp(camTargetPos, k);
     camSmoothLook.lerp(camLookAt, k);
   }
-
-  camera.position.set(camSmoothPos.x + sx, camSmoothPos.y + sy, camSmoothPos.z);
+  camera.position.copy(camSmoothPos);
   camera.lookAt(camSmoothLook);
 
-  // Move directional sun shadow frustum smoothly with truck
-  sun.target.position.set(t.x + 4, roadY, 0);
-  sun.position.set(t.x + 26, roadY + 22, -40);
+  const fx = phys.state.mode === 'walk' ? anand.pos.x : b.x;
+  sun.target.position.set(fx + 4, roadY, 0);
+  sun.position.set(fx + 28, roadY + 24, -44);
 }
 
-// --- Physics callbacks ---
 const callbacks = {
+  onStopArrive(st) {
+    audio.horn();
+    showToast(`${st.hindi} · ${st.name}`, `Slow down (S) & press E to step down & meet ${st.receiver}!`);
+  },
   onCan() {
     audio.canPickup();
-    showToast('डीज़ल मिल गया!', 'DIESEL REFILLED 100%');
+    showToast('डीज़ल ड्रम मिला!', '+38% DIESEL ADDED');
   },
   onLand(power) {
     audio.land(power);
-    shake = Math.min(1, shake + power * 0.65);
   },
   onEnd() {
     endDelay = 0;
   },
 };
 
-// Expose lightweight debug handle for inspection
-window.BTL = { phys, world, camera, cycleView, restart, setHold: (v) => (holding = v) };
+// Expose clean debug hook
+window.DR = { phys, ROUTES, loadRoute, stepDownFromBus, boardBus, anand, camera };
 
-// --- Main render loop ---
+// --- Init route selector modal immediately ---
+rebuildRouteStrip();
+renderRouteGrid();
 updateCamera(0.016, true);
-truckVis.update(phys, 0);
+busVis.update(phys, 0);
 updateHud(true);
+routeDialog.showModal();
 
 function frame(now) {
   const dt = Math.min(0.05, Math.max(0.001, (now - lastFrame) / 1000));
   lastFrame = now;
   elapsed += dt;
-  shake = Math.max(0, shake - dt * 2.4);
+
+  const gasInput =
+    touchGasOn || keys.has('Space') || keys.has('KeyW') || keys.has('KeyD') || keys.has('ArrowUp') || keys.has('ArrowRight');
+  const brakeInput =
+    touchBrakeOn || keys.has('KeyS') || keys.has('KeyA') || keys.has('ArrowDown') || keys.has('ArrowLeft');
 
   simAcc += dt;
   while (simAcc >= DT) {
-    phys.step(holding, callbacks);
+    phys.step(gasInput, brakeInput, callbacks);
     simAcc -= DT;
   }
 
-  const state = phys.state;
-  const gasActive = state.mode === 'drive' && holding && state.fuel > 0 ? 1 : 0;
+  // Walking movement for 3D ANAND
+  if (phys.state.mode === 'walk') {
+    const ix =
+      (keys.has('KeyD') || keys.has('ArrowRight') || touchWalkDir.right ? 1 : 0) -
+      (keys.has('KeyA') || keys.has('ArrowLeft') || touchWalkDir.left ? 1 : 0);
+    const iz =
+      (keys.has('KeyS') || keys.has('ArrowDown') || touchWalkDir.down ? 1 : 0) -
+      (keys.has('KeyW') || keys.has('ArrowUp') || touchWalkDir.up ? 1 : 0);
+    anand.update(dt, ix, iz, phys, () => audio.footstep());
+  }
 
-  if (state.mode === 'drive') {
-    if (state.fuel < 0.25 && state.fuel > 0) audio.lowFuel();
-    if (state.fuel <= 0 && !sputtered) {
+  if (phys.state.mode === 'drive') {
+    if (phys.state.fuel < 0.22 && phys.state.fuel > 0) audio.lowFuel();
+    if (phys.state.fuel <= 0 && !sputtered) {
       sputtered = true;
       audio.sputter();
     }
-    if (state.fuel > 0) sputtered = false;
-  } else if (state.mode === 'over' && !endShown) {
+    if (phys.state.fuel > 0) sputtered = false;
+  } else if (phys.state.mode === 'over' && !endShown) {
     endDelay += dt;
-    if (endDelay > (state.why === 'tip' ? 0.9 : 0.55)) openEndDialog();
+    if (endDelay > 0.65) openEndDialog();
   }
 
-  const grounded = (phys.truck.wheels[0].pen > 0 ? 0.6 : 0) + (phys.truck.wheels[1].pen > 0 ? 0.4 : 0);
+  const focusX = phys.state.mode === 'walk' ? anand.pos.x : phys.bus.x;
+  const grounded = (phys.bus.wheels[0].pen > 0 ? 0.6 : 0) + (phys.bus.wheels[1].pen > 0 ? 0.4 : 0);
   audio.update({
-    speed: Math.abs(phys.truck.vx),
-    gas: gasActive,
+    speed: Math.abs(phys.bus.vx),
+    gas: gasInput && phys.state.mode === 'drive' && phys.state.fuel > 0 ? 1 : 0,
     ground: grounded,
-    alive: state.fuel > 0 && state.mode !== 'over',
+    alive: phys.state.fuel > 0 && phys.state.mode !== 'over',
+    walking: phys.state.mode === 'walk',
     dt,
   });
 
-  truckVis.update(phys, elapsed);
-  world.update(elapsed, state.cans, phys.truck);
-  particles.emitFromTruck(phys, dt, gasActive);
+  busVis.update(phys, elapsed);
+  world.update(elapsed, focusX, phys.state.cans, phys.bus);
+  particles.emit(phys, world.chimneyTops, dt, gasInput ? 1 : 0);
   particles.update(dt, camera);
   updateCamera(dt, false);
+  updateInteractions();
   updateHud(false);
 
   renderer.render(scene, camera);
