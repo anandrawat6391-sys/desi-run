@@ -1,4 +1,4 @@
-# Basti Run (`UP 51`) — Anand's Gaav Drive
+# Desi Run (`UP 51`) — Basti to Lucknow
 
 Drive **ANAND's** `UP 51` farm pickup from **Basti** to **Lucknow** (`200 km`) across a rural Uttar Pradesh *gaav ka sadak* lined with a faded dashed center line (*beech me lakeer*), grassy shoulders (*kinare kinare ghaas*), and multi-crop fields (*sarso*, *gehu*, *ganna*, *dhaan*, *sabzi*).
 
